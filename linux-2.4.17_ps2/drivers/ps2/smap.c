@@ -2821,6 +2821,7 @@ smap_init_thread(void *arg)
 }
 
 extern int ps2_pccard_present;
+extern int ps2_exdevice_is_clone(void);
 
 int
 smap_probe(struct net_device *net_dev)
@@ -2834,6 +2835,11 @@ smap_probe(struct net_device *net_dev)
 
 	if (ps2_pccard_present != 0x0100) {
 		printk("PlayStation 2 HDD/Ethernet device NOT present.\n");
+		return(-ENODEV);
+	}
+
+	if (ps2_exdevice_is_clone()) {
+		printk("PlayStation 2 SMAP: third-party adapter, not used\n");
 		return(-ENODEV);
 	}
 

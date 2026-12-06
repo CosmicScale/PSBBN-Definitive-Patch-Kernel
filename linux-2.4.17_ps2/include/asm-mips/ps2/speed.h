@@ -15,9 +15,11 @@
 
 #define DEV9M_BASE		0xb4000000
 
-#define SPD_R_REV		((volatile u8  *) (DEV9M_BASE + 0x00))
-#define SPD_R_REV_1		((volatile u8  *) (DEV9M_BASE + 0x00))
-#define SPD_R_REV_3		((volatile u8  *) (DEV9M_BASE + 0x04))
+#define SPD_R_REV		((volatile u16 *) (DEV9M_BASE + 0x00))
+#define SPD_R_REV_1		((volatile u16 *) (DEV9M_BASE + 0x02))
+#define SPD_R_REV_3		((volatile u16 *) (DEV9M_BASE + 0x04))
+/* SSB mode: osdboot writes 1 here for the expansion bay */
+#define SPD_R_20		((volatile u16 *) (DEV9M_BASE + 0x20))
 
 #define SPD_R_INTR_STAT		((volatile u16 *) (DEV9M_BASE + 0x28))
 #define SPD_R_INTR_ENA		((volatile u16 *) (DEV9M_BASE + 0x2a))
