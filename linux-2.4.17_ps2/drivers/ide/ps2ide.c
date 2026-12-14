@@ -166,6 +166,7 @@ void __init ps2_aif_register(void)
 
 #ifdef CONFIG_BLK_DEV_PS2_IDEDMA
 void ps2_ide_setup_dma(ide_hwif_t *hwif);
+extern int ps2_exdevice_is_clone(void);
 #endif
 
 void __init ps2_hdd_register(void)
@@ -181,7 +182,9 @@ void __init ps2_hdd_register(void)
 	hwif = &ide_hwifs[index];
 	hwif->selectproc = ps2_ide_select;
 #ifdef CONFIG_BLK_DEV_PS2_IDEDMA
-	ps2_ide_setup_dma(hwif);
+	/* DMA writes fail on third-party adapters: leave them in PIO */
+	if (!ps2_exdevice_is_clone())
+		ps2_ide_setup_dma(hwif);
 #endif
 }
 

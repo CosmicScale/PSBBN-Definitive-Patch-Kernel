@@ -16,6 +16,7 @@
 #include <linux/sched.h>
 #include <linux/ide.h>
 #include <linux/console.h>
+#include <linux/string.h>
 
 #include <asm/addrspace.h>
 #include <asm/reboot.h>
@@ -23,6 +24,7 @@
 #include <asm/time.h>
 #include <asm/ps2/bootinfo.h>
 #include <asm/ps2/sifdefs.h>
+#include <asm/ps2/speed.h>
 #include "ps2.h"
 
 void (*__wbflush)(void);
@@ -66,6 +68,71 @@ void ps2_dev_init(void)
 	ps2rtc_init();
 	ps2_powerbutton_init();
 }
+
+/*
+ * Third-party (clone) HDD adapters: DMA writes to the disk fail on them and
+ * their SMAP does not work, so the HDD runs in PIO and the network is not
+ * used. Sony expansion bay adapters read back 1 from SPEED register 0x20,
+ * a GameStar adapter reads 0x8001. "exdevice=clone" or "exdevice=sony" on
+ * the command line overrides the check.
+ */
+static int ps2_exdevice_opt = -1;	/* -1: check, 0: sony, 1: clone */
+static int ps2_exdevice_clone = -1;	/* -1: not known yet */
+
+static int __init ps2_exdevice_setup(char *str)
+{
+	if (strcmp(str, "clone") == 0)
+		ps2_exdevice_opt = 1;
+	else if (strcmp(str, "sony") == 0)
+		ps2_exdevice_opt = 0;
+	else
+		printk(KERN_WARNING "ps2: unknown exdevice=%s, ignored\n", str);
+	return 1;
+}
+__setup("exdevice=", ps2_exdevice_setup);
+
+int ps2_exdevice_is_clone(void)
+{
+	char how[24];
+	u16 val = 0;
+	int i, clone = 0;
+
+	if (ps2_exdevice_clone >= 0)
+		return ps2_exdevice_clone;
+	if (ps2_pccard_present != 0x0100) {
+		ps2_exdevice_clone = 0;
+		return 0;
+	}
+
+	if (ps2_pcic_type == 3) {
+		for (i = 0; i < 8; i++) {
+			val = *SPD_R_20;
+			if (val != 0x0001) {
+				clone = 1;
+				break;
+			}
+		}
+	}
+	if (ps2_exdevice_opt >= 0)
+		clone = ps2_exdevice_opt;
+	ps2_exdevice_clone = clone;
+
+	if (ps2_pcic_type == 3)
+		sprintf(how, "SPEED 0x20 = 0x%04x", val);
+	else
+		strcpy(how, "PC card");
+	if (clone)
+		printk(KERN_INFO "ps2: %s (rev1 0x%04x, rev3 0x%04x, "
+		       "intr 0x%04x/0x%04x)%s: third-party adapter, "
+		       "HDD in PIO, network disabled\n", how, *SPD_R_REV_1,
+		       *SPD_R_REV_3, *SPD_R_INTR_STAT, *SPD_R_INTR_ENA,
+		       ps2_exdevice_opt >= 0 ? ", exdevice=clone" : "");
+	else
+		printk(KERN_INFO "ps2: %s%s: Sony adapter\n", how,
+		       ps2_exdevice_opt >= 0 ? ", exdevice=sony" : "");
+	return clone;
+}
+EXPORT_SYMBOL(ps2_exdevice_is_clone);
 
 void __init ps2_setup(void)
 {
