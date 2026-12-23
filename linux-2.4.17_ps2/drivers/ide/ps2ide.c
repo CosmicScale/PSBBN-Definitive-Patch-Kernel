@@ -6,6 +6,7 @@
 #include <asm/hdreg.h>
 #include <asm/bootinfo.h>
 #include <asm/ps2/irq.h>
+#include <asm/ps2/speed.h>
 
 #include "ide_modes.h"
 
@@ -33,22 +34,30 @@ static int ps2_ide_offsets[IDE_NR_PORTS] __initdata = {
 	0x00, 0x02, 0x04, 0x06, 0x08, 0x0a, 0x0c, 0x0e, 0x1c, -1
 };
 
+/*
+ * drive->drive_data is 0 until the drive has spun up, then 1. ps2dma.c sets
+ * it to 2 after a DMA error on a third-party adapter: the drive was reset and
+ * its interrupt is masked. Until it is ready its registers read as garbage.
+ */
 static void ps2_ide_select(ide_drive_t *drive)
 {
 	int retry;
+	int reset = (drive->drive_data == 2);
+	int retries = reset ? 600 : 160;	/* 50msec each: 30sec or 8sec */
 	ide_hwif_t *hwif = HWIF(drive);
 
-	if (drive->drive_data || drive->select.b.unit)
+	if (drive->drive_data == 1 || drive->select.b.unit)
 		return;
 
 	DPRINT("waiting for spinup... 0x%x\n", hwif->io_ports[0]);
-	for (retry = 0; retry < 160; retry++) { /* 50msec X 160 = 8sec */
+	for (retry = 0; retry < retries; retry++) {
 		/* write select command */
 		OUT_BYTE(drive->select.all, hwif->io_ports[IDE_SELECT_OFFSET]);
 
 		/* see if we've select successfully */
 		if (IN_BYTE(hwif->io_ports[IDE_SELECT_OFFSET]) ==
-		    drive->select.all) {
+		    drive->select.all &&
+		    (!reset || OK_STAT(GET_ALTSTAT(), READY_STAT, BAD_STAT))) {
 			DPRINTK(": OK\n");
 			break;
 		}
@@ -56,6 +65,12 @@ static void ps2_ide_select(ide_drive_t *drive)
 		mdelay(50);
 	}
 	DPRINTK("\n");
+	if (reset) {
+		if (retry == retries)
+			return;		/* wait again at the next command */
+		(void) GET_STAT();	/* clear a pending interrupt */
+		*SPD_R_INTR_ENA |= 0x0001;
+	}
 	drive->drive_data = 1;
 }
 
@@ -166,7 +181,6 @@ void __init ps2_aif_register(void)
 
 #ifdef CONFIG_BLK_DEV_PS2_IDEDMA
 void ps2_ide_setup_dma(ide_hwif_t *hwif);
-extern int ps2_exdevice_is_clone(void);
 #endif
 
 void __init ps2_hdd_register(void)
@@ -182,9 +196,7 @@ void __init ps2_hdd_register(void)
 	hwif = &ide_hwifs[index];
 	hwif->selectproc = ps2_ide_select;
 #ifdef CONFIG_BLK_DEV_PS2_IDEDMA
-	/* DMA writes fail on third-party adapters: leave them in PIO */
-	if (!ps2_exdevice_is_clone())
-		ps2_ide_setup_dma(hwif);
+	ps2_ide_setup_dma(hwif);
 #endif
 }
 

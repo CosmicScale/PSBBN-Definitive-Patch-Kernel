@@ -361,11 +361,10 @@ static ide_startstop_t recal_intr (ide_drive_t *drive)
 }
 
 /*
- * do_rw_disk() issues READ and WRITE commands to a disk,
- * using LBA if supported, or CHS otherwise, to address sectors.
- * It also takes care of issuing special DRIVE_CMDs.
+ * load_address() loads the registers with the sector count and the address
+ * of a 28-bit command, LBA if supported, or CHS otherwise.
  */
-static ide_startstop_t do_rw_disk (ide_drive_t *drive, struct request *rq, unsigned long block)
+static void load_address (ide_drive_t *drive, struct request *rq, unsigned long block)
 {
 	if (IDE_CONTROL_REG)
 		OUT_BYTE(drive->ctl,IDE_CONTROL_REG);
@@ -401,6 +400,43 @@ static ide_startstop_t do_rw_disk (ide_drive_t *drive, struct request *rq, unsig
 			head, sect, rq->nr_sectors, (unsigned long) rq->buffer);
 #endif
 	}
+}
+
+#ifdef CONFIG_BLK_DEV_IDEDMA
+#ifdef CONFIG_BLK_DEV_PS2_IDEDMA
+extern int ps2_exdevice_is_clone(void);
+#endif
+
+/*
+ * start_dma() returns 1 if the request was started by DMA, or 0 if it has
+ * to be done in PIO.
+ */
+static int start_dma (ide_drive_t *drive, struct request *rq, unsigned long block, ide_dma_action_t func)
+{
+	if (!drive->using_dma)
+		return 0;
+#ifdef CONFIG_BLK_DEV_PS2_IDEDMA
+	HWIF(drive)->select_data = block;	/* for the 48-bit commands */
+#endif
+	if (!(HWIF(drive)->dmaproc(func, drive)))
+		return 1;
+#ifdef CONFIG_BLK_DEV_PS2_IDEDMA
+	/* the registers may hold a 48-bit address, PIO uses 28-bit commands */
+	if (ps2_exdevice_is_clone())
+		load_address(drive, rq, block);
+#endif
+	return 0;
+}
+#endif /* CONFIG_BLK_DEV_IDEDMA */
+
+/*
+ * do_rw_disk() issues READ and WRITE commands to a disk,
+ * using LBA if supported, or CHS otherwise, to address sectors.
+ * It also takes care of issuing special DRIVE_CMDs.
+ */
+static ide_startstop_t do_rw_disk (ide_drive_t *drive, struct request *rq, unsigned long block)
+{
+	load_address(drive, rq, block);
 #ifdef CONFIG_BLK_DEV_PDC4030
 	if (IS_PDC4030_DRIVE) {
 		extern ide_startstop_t do_pdc4030_io(ide_drive_t *, struct request *);
@@ -409,7 +445,7 @@ static ide_startstop_t do_rw_disk (ide_drive_t *drive, struct request *rq, unsig
 #endif /* CONFIG_BLK_DEV_PDC4030 */
 	if (rq->cmd == READ) {
 #ifdef CONFIG_BLK_DEV_IDEDMA
-		if (drive->using_dma && !(HWIF(drive)->dmaproc(ide_dma_read, drive)))
+		if (start_dma(drive, rq, block, ide_dma_read))
 			return ide_started;
 #endif /* CONFIG_BLK_DEV_IDEDMA */
 		ide_set_handler(drive, &read_intr, WAIT_CMD, NULL);
@@ -419,7 +455,7 @@ static ide_startstop_t do_rw_disk (ide_drive_t *drive, struct request *rq, unsig
 	if (rq->cmd == WRITE) {
 		ide_startstop_t startstop;
 #ifdef CONFIG_BLK_DEV_IDEDMA
-		if (drive->using_dma && !(HWIF(drive)->dmaproc(ide_dma_write, drive)))
+		if (start_dma(drive, rq, block, ide_dma_write))
 			return ide_started;
 #endif /* CONFIG_BLK_DEV_IDEDMA */
 		OUT_BYTE(drive->mult_count ? WIN_MULTWRITE : WIN_WRITE, IDE_COMMAND_REG);
