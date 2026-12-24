@@ -54,6 +54,9 @@
 
 extern char *ide_dmafunc_verbose(ide_dma_action_t dmafunc);
 
+/* set by a DMA error or a reset on a third-party adapter: no more DMA */
+static int ps2_dma_failed;
+
 struct ps2_dmatable {
 	unsigned int ata_iop_buffer __attribute__((aligned(64)));
 	struct ata_dma_request ata_dma_request __attribute__((aligned(64)));
@@ -78,6 +81,8 @@ ide_startstop_t ide_dma_intr (ide_drive_t *drive)
 
 	DPRINT("ide_dma_intr\n");
 	dma_stat = HWIF(drive)->dmaproc(ide_dma_end, drive);
+	if (dma_stat)
+		return ide_stopped;	/* do the request again in PIO */
 	stat = GET_STAT();			/* get drive status */
 	DPRINT("stat=%02x\n", stat);
 	if (OK_STAT(stat,DRIVE_READY,drive->bad_wstat|DRQ_STAT)) {
@@ -215,6 +220,74 @@ int report_drive_dmaing (ide_drive_t *drive)
 }
 
 /*
+ * Third-party adapters: some of them never end a 28-bit READ DMA, so DMA uses
+ * the 48-bit commands, and only on the drives that have them.
+ */
+static int ps2_ide_has_lba48(ide_drive_t *drive)
+{
+	/* word 83: bits 15-14 are 01 if it is valid, bit 10 is LBA48 */
+	return drive->id && (drive->id->command_set_2 & 0xc400) == 0x4400;
+}
+
+/* Load a register for a 48-bit command: the high byte, then the low one. */
+static void ps2_ide_out48(ide_hwif_t *hwif, int offset, int high, int low)
+{
+	OUT_BYTE(high, hwif->io_ports[offset]);
+	OUT_BYTE(low, hwif->io_ports[offset]);
+}
+
+/* Replace the 28-bit address do_rw_disk() has loaded with a 48-bit one. */
+static void ps2_ide_load_lba48(ide_drive_t *drive)
+{
+	ide_hwif_t *hwif = HWIF(drive);
+	unsigned long block = hwif->select_data;
+	unsigned long count = HWGROUP(drive)->rq->nr_sectors;
+
+	ps2_ide_out48(hwif, IDE_FEATURE_OFFSET, 0, 0);
+	ps2_ide_out48(hwif, IDE_NSECTOR_OFFSET, count >> 8, count);
+	ps2_ide_out48(hwif, IDE_SECTOR_OFFSET, block >> 24, block);
+	ps2_ide_out48(hwif, IDE_LCYL_OFFSET, 0, block >> 8);
+	ps2_ide_out48(hwif, IDE_HCYL_OFFSET, 0, block >> 16);
+	OUT_BYTE(drive->select.all, hwif->io_ports[IDE_SELECT_OFFSET]);
+}
+
+/* The RPC did not start: forget the handler, PIO sets its own. */
+static void ps2_ide_clear_handler(ide_drive_t *drive)
+{
+	ide_hwgroup_t *hwgroup = HWGROUP(drive);
+	unsigned long flags;
+
+	spin_lock_irqsave(&io_request_lock, flags);
+	hwgroup->handler = NULL;
+	del_timer(&hwgroup->timer);
+	spin_unlock_irqrestore(&io_request_lock, flags);
+}
+
+/*
+ * After a DMA error on a third-party adapter, with the drive just reset: use
+ * PIO from now on. The reset has cleared the transfer mode of the drive, and
+ * the relay module may still hold the failed transfer. The request is done
+ * again after a pause, when ps2_ide_select() finds the drive ready.
+ */
+static void ps2_ide_dma_error(ide_drive_t *drive)
+{
+	printk("%s: no more DMA until the next boot\n", drive->name);
+	ps2_dma_failed = 1;
+	DRIVER(drive)->pre_reset(drive);	/* set the multiple mode again */
+	drive->using_dma = 0;
+	*SPD_R_INTR_ENA &= ~SPD_INTR_ATA;
+	drive->drive_data = 2;	/* see ps2_ide_select() */
+	ide_stall_queue(drive, 5 * HZ);
+}
+
+/* A reset clears the transfer mode of the drive. */
+static void ps2_ide_clone_reset(ide_drive_t *drive)
+{
+	ps2_dma_failed = 1;
+	drive->using_dma = 0;
+}
+
+/*
  * ps2_ide_dmaproc() initiates/aborts DMA read/write operations on a drive.
  *
  * The caller is assumed to have selected the drive and programmed the drive's
@@ -231,6 +304,8 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 	ide_hwif_t *hwif = HWIF(drive);
 	struct ps2_dmatable *t = (struct ps2_dmatable *)hwif->dmatable_cpu;
 	struct ata_dma_request *req = &t->ata_dma_request;
+	int clone = ps2_exdevice_is_clone();
+	int failed;
 	int ret;
 
 #if !defined(GATHER_WRITE_DATA)
@@ -244,15 +319,30 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 		printk("%s: DMA disabled\n", drive->name);
 	case ide_dma_off_quietly:
 	case ide_dma_on:
+		if (func == ide_dma_on && ps2_dma_failed)
+			return 1;
 		drive->using_dma = (func == ide_dma_on);
 		return 0;
 	case ide_dma_check:
 		/* only ide-disk DMA works... */
 		drive->using_dma = hwif->autodma && drive->media == ide_disk;
+		if (clone && (ps2_dma_failed || !ps2_ide_has_lba48(drive)))
+			drive->using_dma = 0;
 
 		/* TODO: always UltraDMA mode 4 */
 		if (drive->using_dma) {
-			ide_config_drive_speed(drive, XFER_UDMA_4);
+			if (clone)
+				*SPD_R_INTR_ENA &= ~SPD_INTR_ATA;
+			ret = ide_config_drive_speed(drive, XFER_UDMA_4);
+			if (clone) {
+				/* it has left nIEN set */
+				OUT_BYTE(drive->ctl, hwif->io_ports[IDE_CONTROL_OFFSET]);
+				udelay(1);
+				(void) GET_STAT();
+				*SPD_R_INTR_ENA |= SPD_INTR_ATA;
+				if (ret)
+					drive->using_dma = 0;
+			}
 		}
 		return 0;
 
@@ -262,16 +352,28 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 #endif
 		if (drive->media != ide_disk)
 			return 0;
+		if (clone && (!drive->select.b.lba || !ps2_ide_has_lba48(drive)))
+			return 1;
 		if (!ps2_ide_build_dmatable(0, drive))
 			return 1;	/* try PIO instead of DMA */
-		req->command = WIN_READDMA;
+		req->command = clone ? WIN_READDMA_EXT : WIN_READDMA;
+		if (clone)
+			ps2_ide_load_lba48(drive);
 		req->devctrl = drive->ctl;
+		/*
+		 * The interrupt has to wait for the data to reach memory: the
+		 * relay module enables it again. On a third-party adapter it is
+		 * masked in SPEED, as the IOP's own ATA driver does, and nIEN
+		 * stays clear.
+		 */
+		if (clone)
+			*SPD_R_INTR_ENA &= ~SPD_INTR_ATA;
 		drive->waiting_for_dma = 1;
 		ide_set_handler(drive, &ide_dma_intr, WAIT_CMD, NULL);
 
-		/* set nIEN for disable ATA interrupt */
-		/* (ATA interrupt is enabled in RPC handler) */
-		OUT_BYTE(drive->ctl|2, hwif->io_ports[IDE_CONTROL_OFFSET]);
+		/* Sony adapters: masked with nIEN, the RPC handler clears it */
+		if (!clone)
+			OUT_BYTE(drive->ctl|2, hwif->io_ports[IDE_CONTROL_OFFSET]);
 
 		flush_cache_all();
 		do {
@@ -290,6 +392,10 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 
 				printk("ps2_ide_dmaproc(read): callrpc failed, result=%d\n", ret);
 				drive->waiting_for_dma = 0;
+				if (clone) {
+					ps2_ide_clear_handler(drive);
+					*SPD_R_INTR_ENA |= SPD_INTR_ATA;
+				}
 				return 1;
 			}
 		} while (ret < 0);
@@ -301,9 +407,13 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 #endif
 		if (drive->media != ide_disk)
 			return 0;
+		if (clone && (!drive->select.b.lba || !ps2_ide_has_lba48(drive)))
+			return 1;
 		if (!ps2_ide_build_dmatable(1, drive))
 			return 1;	/* try PIO instead of DMA */
-		req->command = WIN_WRITEDMA;
+		req->command = clone ? WIN_WRITEDMA_EXT : WIN_WRITEDMA;
+		if (clone)
+			ps2_ide_load_lba48(drive);
 		drive->waiting_for_dma = 1;
 		ide_set_handler(drive, &ide_dma_intr, WAIT_CMD, NULL);
 
@@ -342,6 +452,8 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 			default:
 				printk("ps2_ide_dmaproc(write): callrpc failed, result=%d\n", ret);
 				drive->waiting_for_dma = 0;
+				if (clone)
+					ps2_ide_clear_handler(drive);
 				return 1;
 			}
 		} while (ret < 0);
@@ -354,8 +466,18 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 		/* disable DMA transfer */
 		*SPD_R_XFR_CTRL = 0;
 		*SPD_R_IF_CTRL = *SPD_R_IF_CTRL & ~IFC_DMA_EN;
+		failed = !(*SPD_R_INTR_STAT & SPD_INTR_ATA);
+		if (clone) {
+			byte stat = GET_ALTSTAT();
+
+			if (!OK_STAT(stat, DRIVE_READY, drive->bad_wstat|DRQ_STAT))
+				failed = 1;
+			if (failed)
+				printk("%s: DMA error: status=0x%02x, error=0x%02x\n",
+				       drive->name, stat, GET_ERR());
+		}
 		/* force break DMA */
-		if (!(*SPD_R_INTR_STAT & 0x0001)) {
+		if (failed) {
 			unsigned char if_ctrl;
 			if_ctrl = *SPD_R_IF_CTRL;
 			*SPD_R_IF_CTRL = IFC_ATA_RST;
@@ -375,9 +497,13 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 			} while (ret == -SIF_RPCE_SENDP);
 		}
 		drive->waiting_for_dma = 0;
+		if (clone && failed) {
+			ps2_ide_dma_error(drive);
+			return 1;
+		}
 		return 0;
 	case ide_dma_test_irq: /* returns 1 if dma irq issued, 0 otherwise */
-		return (*SPD_R_INTR_STAT & 0x0001) ? 1 : 0;
+		return (*SPD_R_INTR_STAT & SPD_INTR_ATA) ? 1 : 0;
 
 	case ide_dma_bad_drive:
 	case ide_dma_good_drive:
@@ -413,6 +539,7 @@ void __init ps2_ide_setup_dma (ide_hwif_t *hwif)
 	int ret;
 	int i;
 	int *dma_max_segments;
+	int clone = ps2_exdevice_is_clone();	/* prints a line of its own */
 	DECLARE_COMPLETION(c);
 
 	printk("PlayStation 2 IDE DMA driver");
@@ -486,6 +613,8 @@ void __init ps2_ide_setup_dma (ide_hwif_t *hwif)
 	hwif->dma_base = 1;
 	hwif->dmatable_cpu = (void *)t;
 	hwif->dmaproc = &ps2_ide_dmaproc;
+	if (clone)
+		hwif->resetproc = &ps2_ide_clone_reset;
 	if (!noautodma)
 		hwif->autodma = 1;
 	for (i = 0; i < MAX_DRIVES; i++)

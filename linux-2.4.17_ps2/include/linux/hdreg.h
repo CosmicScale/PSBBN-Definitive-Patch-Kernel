@@ -71,6 +71,8 @@
 #define WIN_SETFEATURES		0xEF	/* set special drive features */
 #define WIN_READDMA		0xC8	/* read sectors using DMA transfers */
 #define WIN_WRITEDMA		0xCA	/* write sectors using DMA transfers */
+#define WIN_READDMA_EXT		0x25	/* 48-bit LBA: read sectors using DMA */
+#define WIN_WRITEDMA_EXT	0x35	/* 48-bit LBA: write sectors using DMA */
 
 #define WIN_QUEUED_SERVICE	0xA2	/* */
 #define WIN_READDMA_QUEUED	0xC7	/* read sectors using Queued DMA transfers */

@@ -323,8 +323,15 @@ static inline void sbus_leave_irq(void)
 #endif
 	if (ps2_pccard_present == 0x0100) {
 		mask = inw(SPD_R_INTR_ENA);
-		outw(0, SPD_R_INTR_ENA);
-		outw(mask, SPD_R_INTR_ENA);
+		/*
+		 * It is 0 while the disk interrupt is masked for a DMA: the
+		 * relay module may enable it at any moment, and writing it
+		 * back here would undo that.
+		 */
+		if (mask) {
+			outw(0, SPD_R_INTR_ENA);
+			outw(mask, SPD_R_INTR_ENA);
+		}
 	}
 
 	switch (ps2_pcic_type) {

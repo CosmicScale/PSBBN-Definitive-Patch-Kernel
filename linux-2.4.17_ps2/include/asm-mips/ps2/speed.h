@@ -23,8 +23,11 @@
 
 #define SPD_R_INTR_STAT		((volatile u16 *) (DEV9M_BASE + 0x28))
 #define SPD_R_INTR_ENA		((volatile u16 *) (DEV9M_BASE + 0x2a))
+#define SPD_INTR_ATA		0x0001	/* INTR_STAT, INTR_ENA: the disk */
 #define SPD_R_XFR_CTRL		((volatile u8  *) (DEV9M_BASE + 0x32))
 #define SPD_R_IF_CTRL		((volatile u8  *) (DEV9M_BASE + 0x64))
+
+extern int ps2_exdevice_is_clone(void);
 
 #endif /* __ASM_PS2_SPEED_H */
 

@@ -70,11 +70,12 @@ void ps2_dev_init(void)
 }
 
 /*
- * Third-party (clone) HDD adapters: DMA writes to the disk fail on them and
- * their SMAP does not work, so the HDD runs in PIO and the network is not
- * used. Sony expansion bay adapters read back 1 from SPEED register 0x20,
- * a GameStar adapter reads 0x8001. "exdevice=clone" or "exdevice=sony" on
- * the command line overrides the check.
+ * Third-party (clone) HDD adapters: the IDE driver handles their DMA in its
+ * own way and their SMAP does not work, so the network is not used. Sony
+ * expansion bay adapters read back 1 from SPEED register 0x20, a GameStar
+ * adapter reads 0x8001. "exdevice=clone" or "exdevice=sony" on the command
+ * line overrides the check, but only here: the relay module, which moves
+ * the data of the DMA, makes its own check of the same register.
  */
 static int ps2_exdevice_opt = -1;	/* -1: check, 0: sony, 1: clone */
 static int ps2_exdevice_clone = -1;	/* -1: not known yet */
@@ -124,7 +125,7 @@ int ps2_exdevice_is_clone(void)
 	if (clone)
 		printk(KERN_INFO "ps2: %s (rev1 0x%04x, rev3 0x%04x, "
 		       "intr 0x%04x/0x%04x)%s: third-party adapter, "
-		       "HDD in PIO, network disabled\n", how, *SPD_R_REV_1,
+		       "network disabled\n", how, *SPD_R_REV_1,
 		       *SPD_R_REV_3, *SPD_R_INTR_STAT, *SPD_R_INTR_ENA,
 		       ps2_exdevice_opt >= 0 ? ", exdevice=clone" : "");
 	else
