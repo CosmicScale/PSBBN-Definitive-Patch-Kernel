@@ -52,6 +52,9 @@
 #include <asm/irq.h>
 #include <asm/uaccess.h>
 #include <asm/io.h>
+#ifdef CONFIG_BLK_DEV_PS2_IDEDMA
+#include <asm/ps2/speed.h>
+#endif
 
 #ifdef CONFIG_BLK_DEV_PDC4030
 #define IS_PDC4030_DRIVE (HWIF(drive)->chipset == ide_pdc4030)
@@ -403,10 +406,6 @@ static void load_address (ide_drive_t *drive, struct request *rq, unsigned long 
 }
 
 #ifdef CONFIG_BLK_DEV_IDEDMA
-#ifdef CONFIG_BLK_DEV_PS2_IDEDMA
-extern int ps2_exdevice_is_clone(void);
-#endif
-
 /*
  * start_dma() returns 1 if the request was started by DMA, or 0 if it has
  * to be done in PIO.

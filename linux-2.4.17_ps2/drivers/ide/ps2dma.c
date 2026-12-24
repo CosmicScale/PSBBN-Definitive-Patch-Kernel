@@ -54,8 +54,6 @@
 
 extern char *ide_dmafunc_verbose(ide_dma_action_t dmafunc);
 
-extern int ps2_exdevice_is_clone(void);
-
 /* set by a DMA error or a reset on a third-party adapter: no more DMA */
 static int ps2_dma_failed;
 
@@ -227,6 +225,7 @@ int report_drive_dmaing (ide_drive_t *drive)
  */
 static int ps2_ide_has_lba48(ide_drive_t *drive)
 {
+	/* word 83: bits 15-14 are 01 if it is valid, bit 10 is LBA48 */
 	return drive->id && (drive->id->command_set_2 & 0xc400) == 0x4400;
 }
 
@@ -276,8 +275,8 @@ static void ps2_ide_dma_error(ide_drive_t *drive)
 	ps2_dma_failed = 1;
 	DRIVER(drive)->pre_reset(drive);	/* set the multiple mode again */
 	drive->using_dma = 0;
-	*SPD_R_INTR_ENA &= ~0x0001;
-	drive->drive_data = 2;
+	*SPD_R_INTR_ENA &= ~SPD_INTR_ATA;
+	drive->drive_data = 2;	/* see ps2_ide_select() */
 	ide_stall_queue(drive, 5 * HZ);
 }
 
@@ -332,9 +331,18 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 
 		/* TODO: always UltraDMA mode 4 */
 		if (drive->using_dma) {
+			if (clone)
+				*SPD_R_INTR_ENA &= ~SPD_INTR_ATA;
 			ret = ide_config_drive_speed(drive, XFER_UDMA_4);
-			if (clone && ret)
-				drive->using_dma = 0;
+			if (clone) {
+				/* it has left nIEN set */
+				OUT_BYTE(drive->ctl, hwif->io_ports[IDE_CONTROL_OFFSET]);
+				udelay(1);
+				(void) GET_STAT();
+				*SPD_R_INTR_ENA |= SPD_INTR_ATA;
+				if (ret)
+					drive->using_dma = 0;
+			}
 		}
 		return 0;
 
@@ -352,12 +360,20 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 		if (clone)
 			ps2_ide_load_lba48(drive);
 		req->devctrl = drive->ctl;
+		/*
+		 * The interrupt has to wait for the data to reach memory: the
+		 * relay module enables it again. On a third-party adapter it is
+		 * masked in SPEED, as the IOP's own ATA driver does, and nIEN
+		 * stays clear.
+		 */
+		if (clone)
+			*SPD_R_INTR_ENA &= ~SPD_INTR_ATA;
 		drive->waiting_for_dma = 1;
 		ide_set_handler(drive, &ide_dma_intr, WAIT_CMD, NULL);
 
-		/* set nIEN for disable ATA interrupt */
-		/* (ATA interrupt is enabled in RPC handler) */
-		OUT_BYTE(drive->ctl|2, hwif->io_ports[IDE_CONTROL_OFFSET]);
+		/* Sony adapters: masked with nIEN, the RPC handler clears it */
+		if (!clone)
+			OUT_BYTE(drive->ctl|2, hwif->io_ports[IDE_CONTROL_OFFSET]);
 
 		flush_cache_all();
 		do {
@@ -376,8 +392,10 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 
 				printk("ps2_ide_dmaproc(read): callrpc failed, result=%d\n", ret);
 				drive->waiting_for_dma = 0;
-				if (clone)
+				if (clone) {
 					ps2_ide_clear_handler(drive);
+					*SPD_R_INTR_ENA |= SPD_INTR_ATA;
+				}
 				return 1;
 			}
 		} while (ret < 0);
@@ -448,7 +466,7 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 		/* disable DMA transfer */
 		*SPD_R_XFR_CTRL = 0;
 		*SPD_R_IF_CTRL = *SPD_R_IF_CTRL & ~IFC_DMA_EN;
-		failed = !(*SPD_R_INTR_STAT & 0x0001);
+		failed = !(*SPD_R_INTR_STAT & SPD_INTR_ATA);
 		if (clone) {
 			byte stat = GET_ALTSTAT();
 
@@ -485,7 +503,7 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 		}
 		return 0;
 	case ide_dma_test_irq: /* returns 1 if dma irq issued, 0 otherwise */
-		return (*SPD_R_INTR_STAT & 0x0001) ? 1 : 0;
+		return (*SPD_R_INTR_STAT & SPD_INTR_ATA) ? 1 : 0;
 
 	case ide_dma_bad_drive:
 	case ide_dma_good_drive:

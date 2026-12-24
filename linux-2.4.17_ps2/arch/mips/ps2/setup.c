@@ -74,7 +74,8 @@ void ps2_dev_init(void)
  * own way and their SMAP does not work, so the network is not used. Sony
  * expansion bay adapters read back 1 from SPEED register 0x20, a GameStar
  * adapter reads 0x8001. "exdevice=clone" or "exdevice=sony" on the command
- * line overrides the check.
+ * line overrides the check, but only here: the relay module, which moves
+ * the data of the DMA, makes its own check of the same register.
  */
 static int ps2_exdevice_opt = -1;	/* -1: check, 0: sony, 1: clone */
 static int ps2_exdevice_clone = -1;	/* -1: not known yet */

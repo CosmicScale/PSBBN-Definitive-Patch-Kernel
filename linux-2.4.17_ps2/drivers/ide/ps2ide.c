@@ -69,7 +69,7 @@ static void ps2_ide_select(ide_drive_t *drive)
 		if (retry == retries)
 			return;		/* wait again at the next command */
 		(void) GET_STAT();	/* clear a pending interrupt */
-		*SPD_R_INTR_ENA |= 0x0001;
+		*SPD_R_INTR_ENA |= SPD_INTR_ATA;
 	}
 	drive->drive_data = 1;
 }
